@@ -34,9 +34,8 @@ theorem SVM.SBPF.step_ldx_after_stx_same_addr (s : State) (w : Width)
     | dword => exact readU64_writeU64_same m a v hv
   -- The store takes its first (in-range, writable) branch.
   have hstx : step (.stx w dst off src) s =
-      { s with mem := writeByWidth s.mem (effectiveAddr (s.regs.get dst) off)
-          (s.regs.get src % 2 ^ (w.bytes * 8)) w,
-        pc := s.pc + 1 } := by
+      { s with pc := s.pc + 1, mem := (writeByWidth s.mem (effectiveAddr (s.regs.get dst) off)
+        (s.regs.get src % 2 ^ (w.bytes * 8)) w) } := by
     simp only [step, writable, if_true]
   rw [hstx]
   -- The load reads the same address, which is readable since the store did
