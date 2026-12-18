@@ -40,7 +40,8 @@ theorem Geppetto.Verify.close_exact (target recipient : AccountView) (s s' : Svm
     (if c then A else B) t = if c then A t else B t := by
     intros; split <;> rfl
   unfold Geppetto.AccountView.close at h
-  simp only [Geppetto.AccountView.requireWritable, LeanSVM.requireWritable, LeanSVM.AccountView.requireNonDup] at h
+  simp only [Geppetto.AccountView.requireWritable, LeanSVM.requireWritable,
+    LeanSVM.AccountView.requireWritable, LeanSVM.AccountView.isWritable] at h
   simp only [bind, pure, SolanaM.require, AccountView.lamports,
     AccountView.setLamports, AccountView.dataLen, checkedAdd64,
     bPK, bLoad8, bLoad64, bStore64, aStore64, bPure, bFail, bIte, bAssoc, aIte] at h
