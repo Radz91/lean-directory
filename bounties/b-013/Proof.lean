@@ -1,30 +1,13 @@
 import FoundraSpendQuota
 
 open LeanSVM LeanSVM.Verify in
-theorem Foundra.SpendQuota.entrypoint_initialize_stores_declared_authority
-    (input authority : Ptr) (state result : SvmState)
-    (second : AccountView.nextCursor (Input.firstAccount input) state = .ok authority state)
+theorem Foundra.SpendQuota.entrypoint_writes_only_quota_data (input : Ptr) (state result : SvmState)
+    (fits : (AccountView.dataPtr (Input.firstAccount input)).toNat + 72 ≤ 2 ^ 64)
     (accepted : SolanaM.runEntry (entrypoint input) state = (0, result))
-    (quotaAmount : UInt64) (startTs : UInt64) (periodLen : UInt64) :
-    state.readU64 (after + 8) ≠ 1 ∨
-    result.readU64 (Input.firstAccount input + ABI.accDataOffset) ≠ 1 ∨
-    (result.readU64 (AccountView.dataPtr (Input.firstAccount input) + versionOffset) = 1 ∧
-    result.readU64 (AccountView.dataPtr (Input.firstAccount input) + authorityOffset) =
-      state.readU64 (AccountView.keyPtr authority) ∧
-    result.readU64 (AccountView.dataPtr (Input.firstAccount input) + authorityOffset + 8) =
-      state.readU64 (AccountView.keyPtr authority + 8) ∧
-    result.readU64 (AccountView.dataPtr (Input.firstAccount input) + authorityOffset + 16) =
-      state.readU64 (AccountView.keyPtr authority + 16) ∧
-    result.readU64 (AccountView.dataPtr (Input.firstAccount input) + authorityOffset + 24) =
-      state.readU64 (AccountView.keyPtr authority + 24) ∧
-    result.readU64 (AccountView.dataPtr (Input.firstAccount input) + quotaOffset) =
-      state.readU64 (after + 8 + 16) ∧
-    result.readU64 (AccountView.dataPtr (Input.firstAccount input) + spentOffset) = 0 ∧
-    result.readU64 (AccountView.dataPtr (Input.firstAccount input) + periodStartOffset) =
-      state.readU64 (after + 8 + 16 + 8) ∧
-    result.readU64 (AccountView.dataPtr (Input.firstAccount input) + periodLenOffset) =
-      state.readU64 (after + 8 + 16 + 16)) := by
-  -- `skipAccounts` always succeeds and never changes the state.
+    (addr : UInt64)
+    (outside : addr.toNat < (AccountView.dataPtr (Input.firstAccount input)).toNat ∨
+      (AccountView.dataPtr (Input.firstAccount input)).toNat + 72 ≤ addr.toNat) :
+    result.readU8 addr = state.readU8 addr := by
   have skipOk : ∀ (n : Nat) (c : Ptr) (r : UInt64), r.toNat = n →
     ∃ q, Input.skipAccounts c r state = .ok q state := by
     intro n
@@ -46,109 +29,129 @@ theorem Foundra.SpendQuota.entrypoint_initialize_stores_declared_authority
       simp only [hne, ↓reduceDIte, Bind.bind, SolanaM.bind]
       rw [AccountView.nextCursor_exact]
       exact hq
-  obtain ⟨after1, hnc1⟩ : ∃ q, AccountView.nextCursor authority state = .ok q state :=
+  obtain ⟨acc1, hnc0⟩ : ∃ q, AccountView.nextCursor (Input.firstAccount input) state = .ok q state :=
     ⟨_, AccountView.nextCursor_exact _ _⟩
-  obtain ⟨after', hsk⟩ := skipOk _ after1 (state.readU64 input - 2) rfl
+  obtain ⟨after1, hnc1⟩ : ∃ q, AccountView.nextCursor acc1 state = .ok q state :=
+    ⟨_, AccountView.nextCursor_exact _ _⟩
+  obtain ⟨after, hsk⟩ := skipOk _ after1 (state.readU64 input - 2) rfl
   have bNC0 : ∀ {β : Type} (f : Ptr → SolanaM β),
-    SolanaM.bind (AccountView.nextCursor (Input.firstAccount input)) f state = f authority state := by
-    intro _ f; unfold SolanaM.bind; rw [second]
+    SolanaM.bind (AccountView.nextCursor (Input.firstAccount input)) f state = f acc1 state := by
+    intro _ f; unfold SolanaM.bind; rw [hnc0]
   have bNC1 : ∀ {β : Type} (f : Ptr → SolanaM β),
-    SolanaM.bind (AccountView.nextCursor authority) f state = f after1 state := by
+    SolanaM.bind (AccountView.nextCursor acc1) f state = f after1 state := by
     intro _ f; unfold SolanaM.bind; rw [hnc1]
   have bSK : ∀ {β : Type} (f : Ptr → SolanaM β),
-    SolanaM.bind (Input.skipAccounts after1 (state.readU64 input - 2)) f state = f after' state := by
+    SolanaM.bind (Input.skipAccounts after1 (state.readU64 input - 2)) f state = f after state := by
     intro _ f; unfold SolanaM.bind; rw [hsk]
   have bPK : ∀ {β : Type} (p1 p2 : Ptr) (f : Bool → SolanaM β),
     SolanaM.bind (pubkeyEq p1 p2) f state =
     f (decide (readPubkey state p1 = readPubkey state p2)) state := by
     intro _ p1 p2 f; unfold SolanaM.bind
     rw [(pubkeyEq_ok_iff p1 p2 _ state state).mpr ⟨rfl, rfl⟩]
-  have bLoad8 : ∀ {β : Type} (q : UInt64) (f : UInt8 → SolanaM β),
-    SolanaM.bind (rawLoadU8 q) f state = f (state.readU8 q) state := fun _ _ => rfl
-  have bLoad64 : ∀ {β : Type} (q : UInt64) (f : UInt64 → SolanaM β),
-    SolanaM.bind (rawLoadU64 q) f state = f (state.readU64 q) state := fun _ _ => rfl
-  have bPure : ∀ {α β : Type} (x : α) (f : α → SolanaM β),
-    SolanaM.bind (SolanaM.pure x) f state = f x state := fun _ _ => rfl
-  have bFail : ∀ {α β : Type} (e : UInt64) (f : α → SolanaM β),
-    SolanaM.bind (SolanaM.fail e) f state = .err e state := fun _ _ => rfl
-  have bIte : ∀ {α β : Type} (c : Prop) [Decidable c] (A B : SolanaM α) (f : α → SolanaM β),
-    SolanaM.bind (if c then A else B) f state =
-    if c then SolanaM.bind A f state else SolanaM.bind B f state := by
+  have bLoad8 : ∀ {β : Type} (q : UInt64) (f : UInt8 → SolanaM β) (t : SvmState),
+    SolanaM.bind (rawLoadU8 q) f t = f (t.readU8 q) t := fun _ _ _ => rfl
+  have bLoad64 : ∀ {β : Type} (q : UInt64) (f : UInt64 → SolanaM β) (t : SvmState),
+    SolanaM.bind (rawLoadU64 q) f t = f (t.readU64 q) t := fun _ _ _ => rfl
+  have bStore64 : ∀ {β : Type} (q v : UInt64) (f : Unit → SolanaM β) (t : SvmState),
+    SolanaM.bind (rawStoreU64 q v) f t = f () (t.writeU64 q v) := fun _ _ _ _ => rfl
+  have aStore64 : ∀ (q v : UInt64) (t : SvmState), rawStoreU64 q v t = .ok () (t.writeU64 q v) :=
+    fun _ _ _ => rfl
+  have bPure : ∀ {α β : Type} (x : α) (f : α → SolanaM β) (t : SvmState),
+    SolanaM.bind (SolanaM.pure x) f t = f x t := fun _ _ _ => rfl
+  have bFail : ∀ {α β : Type} (e : UInt64) (f : α → SolanaM β) (t : SvmState),
+    SolanaM.bind (SolanaM.fail e) f t = .err e t := fun _ _ _ => rfl
+  have bIte : ∀ {α β : Type} (c : Prop) [Decidable c] (A B : SolanaM α) (f : α → SolanaM β)
+    (t : SvmState), SolanaM.bind (if c then A else B) f t =
+    if c then SolanaM.bind A f t else SolanaM.bind B f t := by
     intros; split <;> rfl
-  have bAssoc : ∀ {α β γ : Type} (m : SolanaM α) (g : α → SolanaM β) (f : β → SolanaM γ),
-    SolanaM.bind (SolanaM.bind m g) f state = SolanaM.bind m (fun x => SolanaM.bind (g x) f) state := by
-    intro _ _ _ m g f; unfold SolanaM.bind; cases m state <;> rfl
-  have aFail : ∀ {α : Type} (e : UInt64), (SolanaM.fail e : SolanaM α) state = .err e state := fun _ => rfl
-  have aIte : ∀ {α : Type} (c : Prop) [Decidable c] (A B : SolanaM α),
-    (if c then A else B) state = if c then A state else B state := by
+  have bAssoc : ∀ {α β γ : Type} (m : SolanaM α) (g : α → SolanaM β) (f : β → SolanaM γ)
+    (t : SvmState), SolanaM.bind (SolanaM.bind m g) f t =
+    SolanaM.bind m (fun x => SolanaM.bind (g x) f) t := by
+    intro _ _ _ m g f t; unfold SolanaM.bind; cases m t <;> rfl
+  have aFail : ∀ {α : Type} (e : UInt64) (t : SvmState), (SolanaM.fail e : SolanaM α) t = .err e t :=
+    fun _ _ => rfl
+  have aIte : ∀ {α : Type} (c : Prop) [Decidable c] (A B : SolanaM α) (t : SvmState),
+    (if c then A else B) t = if c then A t else B t := by
     intros; split <;> rfl
-  unfold SolanaM.runEntry entrypoint at accepted
-  simp only [bind, pure, Input.numAccounts, Input.parse2, SolanaM.require, loadU64,
-    AccountView.requireNonDup, AccountView.requireWritable, AccountView.isWritable,
-    AccountView.requireSigner, AccountView.isSigner, requireKeyEq, AccountView.dataLen,
-    initializeQuota, reserveQuota, AccountView.readDataU64,
-    bNC0, bNC1, bSK, bPK, bLoad8, bLoad64, bPure, bFail, bIte, bAssoc, aFail, aIte] at accepted
-  -- The stored fields are written only on the initialize path; the other operation
-  -- paths leave the version word untouched.
-  by_cases op1 : state.readU64 (after' + 8) = 1
-  case neg => exact Or.inl (by simpa using op1)
-  -- On the initialize path, every guard must have passed.
-  by_cases g1 : state.readU64 input = 2
-  case neg => simp [g1, op1] at accepted <;> exact absurd accepted.1 (by decide)
-  by_cases g3 : state.readU64 after' = 24
-  case neg => simp [g1, g3, op1] at accepted <;> exact absurd accepted.1 (by decide)
-  by_cases g4 : state.readU8 (Input.firstAccount input) = ABI.nonDupMarker
-  case neg => simp [g1, g3, g4, op1] at accepted <;> exact absurd accepted.1 (by decide)
-  by_cases g5 : state.readU8 authority = ABI.nonDupMarker
-  case neg => simp [g1, g3, g4, g5, op1] at accepted <;> exact absurd accepted.1 (by decide)
-  by_cases g6 : state.readU8 (Input.firstAccount input + ABI.accIsWritableOffset) = 0
-  case pos => simp [g1, g3, g4, g5, g6, op1] at accepted <;> exact absurd accepted.1 (by decide)
-  by_cases g7 : state.readU8 (authority + ABI.accIsSignerOffset) = 0
-  case pos => simp [g1, g3, g4, g5, g6, g7, op1] at accepted <;> exact absurd accepted.1 (by decide)
-  by_cases g8 : readPubkey state (Input.firstAccount input).ownerPtr =
-    readPubkey state (after' + 8 + 24)
-  case neg => simp [g1, g3, g4, g5, g6, g7, g8, op1] at accepted <;> exact absurd accepted.1 (by decide)
-  by_cases g9 : state.readU64 (Input.firstAccount input + ABI.accDataLenOffset) = quotaSize
-  case neg => simp [g1, g3, g4, g5, g6, g7, g8, g9, op1] at accepted <;> exact absurd accepted.1 (by decide)
-  by_cases sq : state.readU8 (Input.firstAccount input + ABI.accIsSignerOffset) = 0
-  case pos => simp [g1, g3, g4, g5, g6, g7, g8, g9, op1, sq] at accepted <;> exact absurd accepted.1 (by decide)
-  by_cases ver : state.readU64 (Input.firstAccount input + ABI.accDataOffset) = 0
-  case neg => simp [g1, g3, g4, g5, g6, g7, g8, g9, op1, sq, ver] at accepted <;> exact absurd accepted.1 (by decide)
-  -- What remains is the write sequence; read the result state off it.
-  have frameData : ∀ (s : SvmState) (q v : UInt64) (w : UInt64),
-    q + 8 ≤ w ∨ w + 8 ≤ q → (s.writeU64 q v).readU64 w = s.readU64 w := by
-    intro s q v w hdisj
-    exact SvmState.readU64_writeU64_of_disjoint s q v w hdisj
-  simp only [g1, g3, g4, g5, g6, g7, g8, g9, op1, sq, ver, ↓reduceIte, decide_true,
-    SolanaM.bind, Bind.bind] at accepted
-  rw [← accepted.2]
-  refine Or.inr (Or.inr ?_)
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
-    simp only [AccountView.dataPtr, versionOffset, authorityOffset, quotaOffset, spentOffset,
-      periodStartOffset, periodLenOffset, ABI.accDataOffset, UInt64.reduceAdd] <;>
-    first
-      | rw [SvmState.readU64_writeU64_same]
-      | (rw [frameData _ _ _ _ (by decide), SvmState.readU64_writeU64_same])
-      | (rw [frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          SvmState.readU64_writeU64_same])
-      | (rw [frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), SvmState.readU64_writeU64_same])
-      | (rw [frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          SvmState.readU64_writeU64_same])
-      | (rw [frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), SvmState.readU64_writeU64_same])
-      | (rw [frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          SvmState.readU64_writeU64_same])
-      | (rw [frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), SvmState.readU64_writeU64_same])
-      | (rw [frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          frameData _ _ _ _ (by decide), frameData _ _ _ _ (by decide),
-          SvmState.readU64_writeU64_same])
+  -- Pushes an implication through one `if` of the decoded tree.
+  have iteImp : ∀ {α : Type} (c : Prop) (inst : Decidable c) (A B X : α) (Q : Prop),
+    (A = X → Q) → (B = X → Q) → @ite _ c inst A B = X → Q := by
+    intro _ c inst A B X Q hA hB h
+    by_cases hc : c
+    · simp only [hc, ↓reduceIte] at h; exact hA h
+    · simp only [hc, ↓reduceIte] at h; exact hB h
+  -- A u64 write inside the quota's 72 data bytes leaves `addr` untouched.
+  have frameW : ∀ (t : SvmState) (a v : UInt64) (k : Nat), k + 8 ≤ 72 →
+    a.toNat = (AccountView.dataPtr (Input.firstAccount input)).toNat + k →
+    (t.writeU64 a v).readU8 addr = t.readU8 addr := by
+    intro t a v k hk ha
+    have hne : ∀ c : UInt64, c.toNat < 8 → addr ≠ a + c := by
+      intro c hc heq
+      have h1 : addr.toNat = a.toNat + c.toNat := by
+        rw [heq, UInt64.toNat_add]; exact Nat.mod_eq_of_lt (by omega)
+      omega
+    have hne0 : addr ≠ a := by
+      intro heq; have := hne 0 (by decide); rw [UInt64.add_zero] at this; exact this heq
+    unfold SvmState.readU8 SvmState.writeU64 SvmState.writeU32 SvmState.writeU16 SvmState.writeU8
+    simp only [UInt64.add_assoc, UInt64.reduceAdd, beq_iff_eq, hne0, hne 1 (by decide), hne 2 (by decide),
+      hne 3 (by decide), hne 4 (by decide), hne 5 (by decide), hne 6 (by decide), hne 7 (by decide),
+      ↓reduceIte]
+  have frameData : ∀ (t : SvmState) (v off : UInt64), off.toNat + 8 ≤ 72 →
+    (t.writeU64 (Input.firstAccount input + (ABI.accDataOffset + off)) v).readU8 addr = t.readU8 addr := by
+    intro t v off hoff
+    refine frameW t _ v off.toNat hoff ?_
+    rw [← UInt64.add_assoc]
+    change (AccountView.dataPtr (Input.firstAccount input) + off).toNat = _
+    rw [UInt64.toNat_add]
+    exact Nat.mod_eq_of_lt (by omega)
+  have frameKey : ∀ (t : SvmState) (v j : UInt64), j.toNat + 8 ≤ 32 →
+    (t.writeU64 ((Input.firstAccount input).dataPtr + authorityOffset + j) v).readU8 addr =
+    t.readU8 addr := by
+    intro t v j hj
+    refine frameW t _ v (8 + j.toNat) (by omega) ?_
+    have h8 : (authorityOffset : UInt64).toNat = 8 := rfl
+    have hD8 : ((Input.firstAccount input).dataPtr + authorityOffset).toNat =
+      (Input.firstAccount input).dataPtr.toNat + 8 := by
+      rw [UInt64.toNat_add, h8]
+      exact Nat.mod_eq_of_lt (by omega)
+    rw [UInt64.toNat_add, hD8, Nat.mod_eq_of_lt (by omega)]
+    omega
+  have frameKey0 : ∀ (t : SvmState) (v : UInt64),
+    (t.writeU64 ((Input.firstAccount input).dataPtr + authorityOffset) v).readU8 addr =
+    t.readU8 addr := by
+    intro t v
+    have := frameKey t v 0 (by decide)
+    rwa [UInt64.add_zero] at this
+  cases hE : entrypoint input state with
+  | err c s' =>
+    have hc0 : c ≠ 0 := by
+      unfold entrypoint at hE
+      simp only [bind, pure, Input.numAccounts, Input.parse2, SolanaM.require, loadU64,
+        AccountView.requireNonDup, AccountView.requireWritable, AccountView.isWritable,
+        AccountView.requireSigner, AccountView.isSigner, requireKeyEq, AccountView.dataLen,
+        initializeQuota, reserveQuota, AccountView.readDataU64, AccountView.writeDataU64, pubkeyCopy,
+        reserve, bNC0, bNC1, bSK, bPK, bLoad8, bLoad64, bStore64, aStore64, bPure, bFail, bIte, bAssoc,
+        aFail, aIte] at hE
+      revert hE
+      repeat' (refine iteImp _ _ _ _ _ _ ?_ ?_)
+      all_goals (intro h; cases h)
+      all_goals decide
+    unfold SolanaM.runEntry at accepted
+    rw [hE] at accepted
+    exact absurd (congrArg Prod.fst accepted) hc0
+  | ok u s' =>
+    unfold SolanaM.runEntry at accepted
+    rw [hE] at accepted
+    have hres : s' = result := congrArg Prod.snd accepted
+    subst hres
+    unfold entrypoint at hE
+    simp only [bind, pure, Input.numAccounts, Input.parse2, SolanaM.require, loadU64,
+      AccountView.requireNonDup, AccountView.requireWritable, AccountView.isWritable,
+      AccountView.requireSigner, AccountView.isSigner, requireKeyEq, AccountView.dataLen,
+      initializeQuota, reserveQuota, AccountView.readDataU64, AccountView.writeDataU64, pubkeyCopy,
+      reserve, bNC0, bNC1, bSK, bPK, bLoad8, bLoad64, bStore64, aStore64, bPure, bFail, bIte, bAssoc,
+      aFail, aIte] at hE
+    revert hE
+    repeat' (refine iteImp _ _ _ _ _ _ ?_ ?_)
+    all_goals (intro h; cases h)
+    all_goals simp (disch := decide) only [frameData, frameKey, frameKey0]
